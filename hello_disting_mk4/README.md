@@ -85,6 +85,24 @@ The framework drives RC9 low while waiting for the next sample (`IDLE()`).
 On a scope, the low time is the spare CPU per sample at 75 kHz (13.3 us total).
 If it reaches zero, raise `CONTROL_INTERVAL` in `subBass.c` first.
 
+Building from the command line (no MPLAB X)
+--------------------------------------------
+
+From the repository root:
+
+    make dfp     # once: downloads the PIC32MX device pack into .dfp/ (only this chip's files kept)
+    make         # builds build/disting4.bin and checks it
+
+`make` also builds the peripheral library (`tools/build_plib.py`) the first
+time. Needed: XC32, Python 3 and make (on macOS, `xcode-select --install`
+provides make). The newest XC32 under /Applications/microchip/xc32 or
+/opt/microchip/xc32 is used; override with `make XC32=/path/to/xc32/v6.00`.
+`make clean` removes build/. Run `make plib` again if you change XC32 version.
+
+The build is the same as MPLAB X's MX170F256D_for_bootloader configuration,
+so MPLAB X can be uninstalled once `make dfp` has been run (the device pack
+it installs lives inside the MPLAB X folder).
+
 Installing via the SD card (bootloader b2, firmware 4.15+)
 ----------------------------------------------------------
 
