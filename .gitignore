@@ -38,3 +38,8 @@
 __pycache__/
 # ...but keep the prebuilt plib vendored by tools/vendor_plib.py
 !/third_party/microchip_plib/lib/*.a
+# macOS, MPLAB X and local build leftovers
+.DS_Store
+*.atpack
+/disting4.bin
+/hello_disting_mk4/.generated_files/
