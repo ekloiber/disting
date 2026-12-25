@@ -30,6 +30,13 @@ DFP  ?= $(firstword $(lastword $(sort $(wildcard .dfp/PIC32MX_DFP/*))) \
                     $(lastword $(sort $(wildcard $(HOME)/.mchp_packs/Microchip/PIC32MX_DFP/*))))
 
 DFP_ABS  := $(abspath $(DFP))
+
+# legacy plib headers: XC32 keeps them in different places across versions and
+# installs; use the first folder that has each, searched after the normal paths
+PLIB_HDR_DIRS := $(XC32)/pic32m/include $(XC32)/pic32mx/include $(XC32)/pic32-libs/include
+PLIB_H_DIR    := $(patsubst %/plib.h,%,$(firstword $(wildcard $(addsuffix /plib.h,$(PLIB_HDR_DIRS)))))
+GTD_H_DIR     := $(patsubst %/GenericTypeDefs.h,%,$(firstword $(wildcard $(addsuffix /GenericTypeDefs.h,$(PLIB_HDR_DIRS)))))
+PLIB_INCS     := $(addprefix -idirafter ,$(sort $(PLIB_H_DIR) $(GTD_H_DIR)))
 CC       := $(XC32)/bin/xc32-gcc
 BIN2HEX  := $(XC32)/bin/xc32-bin2hex
 PYTHON   ?= python3
@@ -37,7 +44,7 @@ PYTHON   ?= python3
 CFLAGS   := -g -x c -mprocessor=$(DEVICE) -mdfp="$(DFP_ABS)" -O1 -fno-common \
             -fgnu89-inline -Wno-multichar \
             -D_SUPPRESS_PLIB_WARNING -D_DISABLE_OPENADC10_CONFIGPORT_WARNING \
-            -I$(SRC_DIR) -idirafter "$(XC32)/pic32-libs/include" -MMD -MP
+            -I$(SRC_DIR) $(PLIB_INCS) -MMD -MP
 LDFLAGS  := -mprocessor=$(DEVICE) -mdfp="$(DFP_ABS)" \
             -Wl,--defsym=__MPLAB_BUILD=1,--defsym=_min_heap_size=0,--defsym=_min_stack_size=984 \
             -Wl,--script="$(LDSCRIPT)",-Map="$(OUT)/$(NAME).map" -L$(PLIB_DIR)
@@ -51,6 +58,9 @@ all: $(OUT)/disting4.bin
 check-tools:
 	@test -x "$(CC)" || { echo "XC32 not found. Install it, or run: make XC32=/path/to/xc32/vX.YY"; exit 1; }
 	@test -d "$(DFP)" || { echo "PIC32MX device pack not found. Run: make dfp"; exit 1; }
+	@test -n "$(PLIB_H_DIR)" || { echo "plib.h not found under $(XC32) (pic32m/include, pic32mx/include or pic32-libs/include)."; echo "Install Microchip's PIC32 Legacy Peripheral Libraries into this XC32, or copy plib.h and the peripheral/ folder into $(XC32)/pic32m/include."; exit 1; }
+	@test -n "$(GTD_H_DIR)" || { echo "GenericTypeDefs.h not found under $(XC32)."; exit 1; }
+	@echo "XC32: $(XC32)   device pack: $(DFP_ABS)   plib headers: $(PLIB_H_DIR)"
 
 $(OUT)/%.o: $(SRC_DIR)/%.c | check-tools $(OUT)
 	"$(CC)" $(CFLAGS) -c $< -o $@
