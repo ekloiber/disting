@@ -1,8 +1,8 @@
 disting mk4 sub voice
 =====================
 
-Custom firmware for the Expert Sleepers disting mk4: a gated sub-bass voice
-(X gate, Y velocity, Z V/oct; A audio, B envelope), built on Expert Sleepers'
+Custom firmware for the Expert Sleepers disting mk4: a sub-bass voice
+(X V/oct, Y envelope CV, Z velocity; A audio, B envelope), built on Expert Sleepers'
 open-source mk4 framework. (The `sub-bass` branch has the stereo sub-bass
 enhancer instead.)
 

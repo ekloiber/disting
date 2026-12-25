@@ -8,8 +8,8 @@ typedef long long i64;
 #define VOLT            ( 1 << 19 )
 #define SUB_PEAK        ( 5 * VOLT )            // Level 99, full envelope and velocity
 #define ENV_OUT_PEAK    ( 5 * VOLT )            // B at full envelope
-#define GATE_ON         ( VOLT )                // X above 1 V opens the gate...
-#define GATE_OFF        ( VOLT / 2 )            // ...below 0.5 V closes it
+#define ENV_IN_FULL     ( 10 * VOLT )           // Y at 10 V = full envelope
+#define ENV_SMOOTH_SHIFT ( 3 )                  // ~0.1 ms: removes ADC noise, keeps snappy attacks
 #define Z_SILENT        ( 8 )                   // Z at or below this many counts = silent...
 #define Z_FULL          ( 1015 )                // ...at or above this = full velocity
 #define PITCH_SMOOTH_SHIFT ( 6 )                // ~0.85 ms smoothing on X
@@ -18,8 +18,8 @@ typedef long long i64;
 #define QUANT_HYST      ( 0x9000 )              // 0.5625 semitone, Q16 (X is accurate; just avoid chatter at the midpoint)
 #define Z_SMOOTH_SHIFT  ( 8 )                   // ~3.4 ms smoothing at 75 kHz
 #define ENV_FULL        ( 1 << 30 )
-#define ENV_ATTACK_AIM  ( ENV_FULL + ( ENV_FULL >> 2 ) )   // attack aims past full so it arrives
-#define ENV_SILENT      ( ENV_FULL / 1000 )     // -60 dB: below this a new gate restarts the waveform
+#define ENV_HOLD        ( ENV_FULL / 500 )      // 20 mV on Y: below this, hold the waveform at phase 0...
+#define ENV_RUN         ( ENV_FULL / 200 )      // ...and start it again above 50 mV
 
 // velocity (Q15) from the smoothed Z reading (counts, 16 fractional bits)
 static int velocityFromZ( int zQ16 )
@@ -44,15 +44,13 @@ void sbInit( SubBassState* s, int pitchIn, int zCounts )
     s->phase = 0;
     s->pitchSmooth = pitchIn;
     s->zSmooth = zCounts << 16;
-    s->gate = 0;
     s->env = 0;
+    s->running = 0;
     s->velTarget = velocityFromZ( s->zSmooth );
     s->vel = s->velTarget;                      // start at the knob's level, no ramp
     s->phaseInc = 0;
     s->curSemi = 0;
     s->quantPrimed = 0;
-    s->attack = kAttackQ31[0];
-    s->release = kReleaseQ31[0];
     s->shapePos = 0;
     s->driveGain = 4096;
     s->driveMix = 0;
@@ -113,9 +111,6 @@ void sbControl( SubBassState* s, const signed char* p )
     s->driveGain = 4096 + drive * ( 4 * 4096 ) / 99;    // 1x .. 5x
     s->driveMix = drive * 32767 / 99;
 
-    s->attack = kAttackQ31[ paramClamp( p, kSbAttack, 0, 99 ) ];
-    s->release = kReleaseQ31[ paramClamp( p, kSbRelease, 0, 99 ) ];
-
     // velocity from Z (knob + jack), Q15; per-sample slewing smooths these steps
     s->velTarget = velocityFromZ( s->zSmooth );
 }
@@ -160,26 +155,34 @@ static int saturate( int u )
     return ( ( 3 * u ) >> 1 ) - (int)( ( (i64)u * u * u ) >> 31 );
 }
 
-void sbProcess( SubBassState* s, int pitchIn, int gateIn, int zCounts, int* outA, int* outB )
+void sbProcess( SubBassState* s, int pitchIn, int envIn, int zCounts, int* outA, int* outB )
 {
     // input smoothing: X pitch lightly, Z (velocity) more
     s->pitchSmooth += ( pitchIn - s->pitchSmooth ) >> PITCH_SMOOTH_SHIFT;
     s->zSmooth += ( ( zCounts << 16 ) - s->zSmooth ) >> Z_SMOOTH_SHIFT;
 
-    // gate with hysteresis
-    if ( !s->gate && gateIn > GATE_ON )
+    // envelope from Y: 0..10 V -> 0..full, lightly smoothed
     {
-        s->gate = 1;
-        if ( s->env < ENV_SILENT )
-        {
-            // previous note has died away: start the waveform at phase 0 (a zero
-            // crossing for sine, triangle and saw) so every note begins the same way.
-            // If it is still sounding, keep the waveform running: a jump would click.
-            s->phase = 0;
-        }
+        int e = envIn;
+        if ( e < 0 ) e = 0;
+        if ( e > ENV_IN_FULL ) e = ENV_IN_FULL;
+        int target = (int)( ( (i64)e * ENV_FULL ) / ENV_IN_FULL );
+        s->env += ( target - s->env ) >> ENV_SMOOTH_SHIFT;
     }
-    else if ( s->gate && gateIn < GATE_OFF )
-        s->gate = 0;
+
+    // near silence, hold the waveform at phase 0 (a zero crossing for sine,
+    // triangle and saw) so each note starts the same way without a click;
+    // hysteresis keeps noise around the threshold from restarting it
+    if ( s->running )
+    {
+        if ( s->env < ENV_HOLD )
+            s->running = 0;
+    }
+    else if ( s->env > ENV_RUN )
+        s->running = 1;
+    if ( !s->running )
+        s->phase = 0;
+
     {
         int d = s->velTarget - s->vel;
         if ( d > -( 1 << VEL_SLEW_SHIFT ) && d < ( 1 << VEL_SLEW_SHIFT ) )
@@ -188,23 +191,6 @@ void sbProcess( SubBassState* s, int pitchIn, int gateIn, int zCounts, int* outA
             s->vel += d / ( 1 << VEL_SLEW_SHIFT );
     }
 
-    // attack / sustain at full / release; a new gate attacks from the current level
-    if ( s->gate )
-    {
-        if ( s->env < ENV_FULL )
-        {
-            s->env += (int)( ( (i64)( ENV_ATTACK_AIM - s->env ) * s->attack ) >> 31 );
-            if ( s->env > ENV_FULL )
-                s->env = ENV_FULL;
-        }
-    }
-    else if ( s->env > 0 )
-    {
-        // exponential, plus 1 so it reaches zero instead of stalling
-        s->env -= (int)( ( (i64)s->env * s->release ) >> 31 ) + 1;
-        if ( s->env < 0 )
-            s->env = 0;
-    }
     int envQ15 = s->env >> 15;
     if ( envQ15 > 32767 ) envQ15 = 32767;
 
@@ -231,5 +217,6 @@ void sbProcess( SubBassState* s, int pitchIn, int gateIn, int zCounts, int* outA
     int amp = ( envQ15 * s->vel ) >> 15;
     *outA = (int)( ( (i64)( ( w * amp ) >> 15 ) * s->levelVolts ) >> 15 );
     *outB = (int)( ( (i64)s->env * ENV_OUT_PEAK ) >> 30 );
-    s->phase += s->phaseInc;
+    if ( s->running )
+        s->phase += s->phaseInc;
 }

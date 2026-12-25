@@ -34,25 +34,26 @@ compilers warn about more of this older code.
 Sub voice (algorithm A1)
 ------------------------
 
-This build has a single algorithm: a gated sub-bass voice.
+This build has a single algorithm: a sub-bass voice whose level follows an
+external envelope.
 
 | Socket | Use |
 |---|---|
 | X | V/oct pitch: 0 V = C4 before Octave (uses the module's factory input calibration, no setup needed) |
-| Y | gate: high above 1 V, low below 0.5 V |
+| Y | envelope CV: 0 V = silent, 10 V = full, linear (below 0 V is silent, above 10 V is full) |
 | Z | velocity: the Z knob plus any CV on the Z jack. Knob fully counter-clockwise = silent, fully clockwise = full. Applies continuously, like a VCA |
-| A | sub audio; Level 99 = 5 V peak at full velocity |
-| B | envelope CV, 0..5 V (not scaled by velocity or Level) |
+| A | sub audio; Level 99 = 5 V peak at full envelope and velocity |
+| B | the envelope in use, rescaled to 0..5 V (10 V on Y = 5 V; not scaled by velocity or Level) |
 
-While the gate is high the envelope rises (Attack) to full and stays there;
-when the gate goes low it falls (Release). A new gate during the release
-attacks again from the current level, so there is no click.
+There is no internal envelope: the sub's level is the Y voltage (lightly
+smoothed, about 0.1 ms, to remove input noise), times velocity, times Level.
+Shape the note's attack and release with your envelope generator.
 
-Each note starts the waveform at phase 0 (a zero crossing for sine,
-triangle and saw; square starts at full and is smoothed by Attack), so every
-note begins identically. This only happens when the previous note has
-released below -60 dB: if it is still sounding, the waveform keeps running,
-because jumping it back to zero would click.
+While Y is near 0 V the waveform waits at phase 0 (a zero crossing for sine,
+triangle and saw), so each note starts identically and without a click when
+the envelope rises. It waits once Y falls below 20 mV and starts again when Y
+rises above 50 mV; the gap keeps input noise near 0 V from restarting it.
+An envelope that dips but stays above 20 mV keeps the waveform running.
 
 Velocity follows the Z knob (and Z CV) continuously, smoothed over a couple of
 milliseconds so turning it doesn't zipper. 0 V on X is C4 before the Octave
@@ -63,11 +64,9 @@ parameter, so the default (Octave -2) puts 0 V at C2.
 | 0 | Shape | 0..99 | 0 | 0 sine, 33 triangle, 66 saw, 99 square (morphs between) |
 | 1 | Drive | 0..99 | 0 | saturation on the sub |
 | 2 | Level | 0..99 | 50 | sub level; 99 = 5 V peak at full envelope and velocity |
-| 3 | Octave | -4..0 | -2 | octaves relative to Z |
+| 3 | Octave | -4..0 | -2 | octaves relative to X |
 | 4 | Fine | -50..50 | 0 | cents |
-| 5 | Quant | 0..1 | 1 | snap pitch to semitones (hides Z reading noise) |
-| 6 | Attack | 0..99 | 10 | 0.5 ms .. 200 ms (time constant; full level arrives after about 1.6x) |
-| 7 | Release | 0..99 | 30 | 10 ms .. 2 s (time constant) |
+| 5 | Quant | 0..1 | 1 | snap pitch to semitones |
 
 Controls are the framework's: turn S to edit, hold S and turn to pick a
 parameter (its number shows, then its name scrolls), press S for the menu.
@@ -75,7 +74,7 @@ parameter (its number shows, then its name scrolls), press S for the menu.
 ### Testing the DSP without hardware
 
 `tools/subbass_host_test.c` runs the DSP core (`subBassDSP.c`) on a PC and
-checks pitch, gate thresholds, envelope, velocity and levels. Build commands
+checks pitch, envelope following, zero-crossing starts, velocity and levels. Build commands
 are at the top of the file. `tools/gen_subbass_tables.py` regenerates
 `subBassTables.h`.
 

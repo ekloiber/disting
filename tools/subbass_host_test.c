@@ -7,7 +7,7 @@
  *      -o /tmp/subbass_test && /tmp/subbass_test
  *
  * It drives sbProcess/sbControl exactly as the firmware does (75 kHz, control
- * update every 16 samples) with synthetic pitch (X), gate (Y) and Z signals.
+ * update every 16 samples) with synthetic pitch (X), envelope (Y) and Z signals.
  */
 
 #include <math.h>
@@ -23,7 +23,7 @@
 // firmware defaults
 static const signed char kDefaults[kSbNumParams] = {
     [kSbShape] = 0, [kSbDrive] = 0, [kSbLevel] = 50, [kSbOctave] = -2,
-    [kSbFine] = 0, [kSbQuant] = 1, [kSbAttack] = 10, [kSbRelease] = 30,
+    [kSbFine] = 0, [kSbQuant] = 1,
 };
 
 // Z counts for velocity: fully CCW = 0, fully CW = 1023
@@ -39,18 +39,20 @@ static void check( int ok, const char* what, double got, double lo, double hi )
 }
 #define CHECK_RANGE( what, got, lo, hi ) check( (got) >= (lo) && (got) <= (hi), what, got, lo, hi )
 
-// a run: pitch on X, and up to 4 segments of (start ms, gate V on Y, Z counts);
-// the last segment lasts until the end
+// a run: pitch on X, and up to 6 points of (ms, envelope V on Y, Z counts).
+// Y steps to each point's value at its time, or with ramp set moves linearly
+// between points; after the last point it stays put.
 typedef struct {
-    int n;
-    double atMs[4], gateV[4];
-    int velZ[4];
+    int n, ramp;
+    double atMs[6], envV[6];
+    int velZ[6];
     double pitchV;
     signed char p[kSbNumParams];
 } Run;
 
 #define MAX_SAMPLES ( FS * 2 )
 static int traceA[MAX_SAMPLES], traceB[MAX_SAMPLES], traceEnv[MAX_SAMPLES];
+static double traceY[MAX_SAMPLES];
 static unsigned int tracePhase[MAX_SAMPLES];        // phase used for sample i
 
 static int run( const Run* r, double seconds )
@@ -62,15 +64,20 @@ static int run( const Run* r, double seconds )
     int n = (int)( seconds * FS ), countdown = CONTROL_INTERVAL, i, k;
     for ( i=0; i<n; ++i )
     {
-        double ms = i * 1000.0 / FS, g = 0;
+        double ms = i * 1000.0 / FS, y = 0;
         int z = 0;
         for ( k=0; k<r->n; ++k )
-            if ( ms >= r->atMs[k] ) { g = r->gateV[k]; z = r->velZ[k]; }
+            if ( ms >= r->atMs[k] )
+            {
+                y = r->envV[k]; z = r->velZ[k];
+                if ( r->ramp && k + 1 < r->n )
+                    y += ( r->envV[k+1] - r->envV[k] ) * ( ms - r->atMs[k] ) / ( r->atMs[k+1] - r->atMs[k] );
+            }
         int a, b;
         tracePhase[i] = s.phase;
-        sbProcess( &s, pitch, (int)lrint( g * VOLT ), z, &a, &b );
+        sbProcess( &s, pitch, (int)lrint( y * VOLT ), z, &a, &b );
         if ( --countdown == 0 ) { countdown = CONTROL_INTERVAL; sbControl( &s, r->p ); }
-        traceA[i] = a; traceB[i] = b; traceEnv[i] = s.env;
+        traceA[i] = a; traceB[i] = b; traceEnv[i] = s.env; traceY[i] = y;
     }
     return n;
 }
@@ -97,24 +104,26 @@ static double freqA( double fromMs, double toMs )
 static double envAt( double ms ) { return traceEnv[idx( ms )] / (double)( 1 << 30 ); }
 static double bAt( double ms ) { return traceB[idx( ms )] / (double)VOLT; }
 
-// first time >= fromMs where the envelope falls below frac
-static double envBelow( double fromMs, double frac, int n )
-{
-    int i, lim = (int)( frac * ( 1 << 30 ) );
-    for ( i=idx( fromMs ); i<n; ++i ) if ( traceEnv[i] < lim ) return i * 1000.0 / FS;
-    return -1;
-}
-
-static Run gateRun( double gateV, int velZ )
+// silent until 10 ms, then the envelope steps to envV
+static Run envRun( double envV, int velZ )
 {
     Run r;
+    memset( &r, 0, sizeof r );
     r.n = 2;
-    r.atMs[0] = 0;  r.gateV[0] = 0;     r.velZ[0] = velZ;
-    r.atMs[1] = 10; r.gateV[1] = gateV; r.velZ[1] = velZ;
+    r.atMs[0] = 0;  r.envV[0] = 0;    r.velZ[0] = velZ;
+    r.atMs[1] = 10; r.envV[1] = envV; r.velZ[1] = velZ;
     r.pitchV = 0;
     memcpy( r.p, kDefaults, sizeof r.p );
     r.p[kSbLevel] = 99;
     return r;
+}
+
+// first sample index where A (or the phase) starts moving at/after fromMs
+static int firstRunning( double fromMs, int n )
+{
+    int i;
+    for ( i=idx( fromMs ); i<n - 1; ++i ) if ( tracePhase[i + 1] != tracePhase[i] ) return i;
+    return -1;
 }
 
 static double noteHz( double semisFromC4 ) { return 261.6255653 * pow( 2, semisFromC4 / 12 ); }
@@ -123,8 +132,8 @@ int main( void )
 {
     Run r; int n;
 
-    printf( "-- pitch on X (gate high, full velocity) --\n" );
-    r = gateRun( 5, Z_MAX );
+    printf( "-- pitch on X (envelope full, full velocity) --\n" );
+    r = envRun( 10, Z_MAX );
     n = run( &r, 1.0 );
     CHECK_RANGE( "0 V, Octave -2 -> C2 (65.41 Hz)", freqA( 200, 1000 ), 65.2, 65.6 );
     r.pitchV = 1.0;
@@ -136,69 +145,80 @@ int main( void )
     r.pitchV = 0.469 / 12; r.p[kSbQuant] = 0;
     n = run( &r, 1.0 );
     CHECK_RANGE( "Quant off: +0.469 st", freqA( 200, 1000 ), noteHz( -23.531 ) - 0.1, noteHz( -23.531 ) + 0.1 );
-    r = gateRun( 5, Z_MAX ); r.p[kSbFine] = 50;
+    r = envRun( 10, Z_MAX ); r.p[kSbFine] = 50;
     n = run( &r, 1.0 );
     CHECK_RANGE( "Fine +50 cents", freqA( 200, 1000 ), noteHz( -23.5 ) - 0.2, noteHz( -23.5 ) + 0.2 );
 
-    printf( "-- gate --\n" );
-    r = gateRun( 0, Z_MAX );
+    printf( "-- envelope on Y (0..10 V, Level 99) --\n" );
+    r = envRun( 0, Z_MAX );
     n = run( &r, 0.5 );
-    CHECK_RANGE( "No gate: A silent", peakA( 0, 500 ), 0, 0 );
-    CHECK_RANGE( "No gate: B at 0 V", bAt( 400 ), 0, 0 );
-    r = gateRun( 0.9, Z_MAX );
+    CHECK_RANGE( "Y at 0 V: A silent", peakA( 0, 500 ), 0, 0 );
+    CHECK_RANGE( "Y at 0 V: B at 0 V", bAt( 400 ), 0, 0 );
+    r = envRun( -5, Z_MAX );
     n = run( &r, 0.5 );
-    CHECK_RANGE( "0.9 V gate (below 1 V): stays closed", peakA( 0, 500 ), 0, 0 );
-    r = gateRun( 1.2, Z_MAX );
+    CHECK_RANGE( "Y at -5 V: A silent", peakA( 0, 500 ), 0, 0 );
+    r = envRun( 10, Z_MAX );
     n = run( &r, 0.5 );
-    CHECK_RANGE( "1.2 V gate: opens, B reaches 5 V", bAt( 400 ), 4.99, 5.0 );
+    CHECK_RANGE( "Y at 10 V: A peak 5 V", peakA( 200, 500 ), 4.95, 5.05 );
+    CHECK_RANGE( "Y at 10 V: B 5 V", bAt( 400 ), 4.99, 5.0 );
+    r = envRun( 5, Z_MAX );
+    n = run( &r, 0.5 );
+    CHECK_RANGE( "Y at 5 V: A peak 2.5 V", peakA( 200, 500 ), 2.45, 2.55 );
+    CHECK_RANGE( "Y at 5 V: B 2.5 V", bAt( 400 ), 2.49, 2.51 );
+    r = envRun( 2, Z_MAX );
+    n = run( &r, 0.5 );
+    CHECK_RANGE( "Y at 2 V: A peak 1 V (linear)", peakA( 200, 500 ), 0.98, 1.02 );
+    r = envRun( 12, Z_MAX );
+    n = run( &r, 0.5 );
+    CHECK_RANGE( "Y at 12 V: clamped to full (A 5 V)", peakA( 200, 500 ), 4.95, 5.05 );
+    CHECK_RANGE( "Y at 12 V: B 5 V", bAt( 400 ), 4.99, 5.0 );
 
-    // gate opens at 5 V, drops to 0.7 V (between thresholds): must stay open
-    r = gateRun( 5, Z_MAX ); r.n = 3; r.atMs[2] = 100; r.gateV[2] = 0.7; r.velZ[2] = Z_MAX;
-    n = run( &r, 0.5 );
-    CHECK_RANGE( "Hysteresis: 0.7 V after opening keeps it open", envAt( 450 ), 0.999, 1.0 );
-    r.gateV[2] = 0.4;
-    n = run( &r, 0.5 );
-    CHECK_RANGE( "0.4 V after opening closes it", envAt( 450 ), 0, 0.001 );
+    // a step to 10 V: tracked within half a millisecond, and back down as fast
+    r = envRun( 10, Z_MAX ); r.n = 3; r.atMs[2] = 200; r.envV[2] = 0; r.velZ[2] = Z_MAX;
+    n = run( &r, 0.4 );
+    CHECK_RANGE( "Step up: envelope at 99% within 0.5 ms", envAt( 10.5 ), 0.99, 1.0 );
+    CHECK_RANGE( "Step down: envelope below 1% within 0.5 ms", envAt( 200.5 ), 0, 0.01 );
 
-    printf( "-- envelope (Attack 0 = 0.5 ms, Release 0 = 10 ms) --\n" );
-    r = gateRun( 5, Z_MAX ); r.p[kSbAttack] = 0; r.p[kSbRelease] = 0;
-    r.n = 3; r.atMs[2] = 200; r.gateV[2] = 0; r.velZ[2] = Z_MAX;
-    n = run( &r, 0.5 );
-    CHECK_RANGE( "Full within 2 ms of the gate", envAt( 12 ), 0.999, 1.0 );
-    CHECK_RANGE( "Sustains at full while the gate is high", envAt( 199 ), 0.999, 1.0 );
-    CHECK_RANGE( "Released to -40 dB within 60 ms of gate off", envBelow( 200, 0.01, n ) - 200, 1, 60 );
-    CHECK_RANGE( "B follows: 5 V during the note", bAt( 150 ), 4.99, 5.0 );
-    CHECK_RANGE( "B follows: 0 V after release", bAt( 450 ), 0, 0.001 );
-
-    r = gateRun( 5, Z_MAX ); r.p[kSbRelease] = 60;   // ~250 ms release
-    r.n = 4; r.atMs[2] = 100; r.gateV[2] = 0; r.velZ[2] = Z_MAX; r.atMs[3] = 250; r.gateV[3] = 5; r.velZ[3] = Z_MAX;
-    n = run( &r, 0.6 );
+    // ramp 0 -> 10 V over 100 ms and back down: level follows Y
+    memset( &r, 0, sizeof r ); memcpy( r.p, kDefaults, sizeof r.p ); r.p[kSbLevel] = 99;
+    r.ramp = 1; r.n = 4;
+    r.atMs[0] = 0;   r.envV[0] = 0;  r.velZ[0] = Z_MAX;
+    r.atMs[1] = 10;  r.envV[1] = 0;  r.velZ[1] = Z_MAX;
+    r.atMs[2] = 110; r.envV[2] = 10; r.velZ[2] = Z_MAX;
+    r.atMs[3] = 210; r.envV[3] = 0;  r.velZ[3] = Z_MAX;
+    n = run( &r, 0.3 );
     {
-        double before = envAt( 249.99 );
-        int i, lowest = traceEnv[idx( 250 ) - 1];
-        for ( i=idx( 250 ); i<idx( 260 ); ++i ) if ( traceEnv[i] < lowest ) lowest = traceEnv[i];
-        CHECK_RANGE( "Retrigger: level before (mid-release)", before, 0.05, 0.95 );
-        CHECK_RANGE( "Retrigger: attacks from there (lowest after / before)", lowest / (double)traceEnv[idx( 250 ) - 1], 0.99, 1.0 );
-        CHECK_RANGE( "Retrigger: back to full", envAt( 500 ), 0.999, 1.0 );
+        int i; double worst = 0;
+        for ( i=idx( 10 ); i<idx( 220 ); ++i )
+        {
+            double want = traceY[i] / 10, d = fabs( traceEnv[i] / (double)( 1 << 30 ) - want );
+            if ( d > worst ) worst = d;
+        }
+        CHECK_RANGE( "Ramp up and down: envelope tracks Y (worst error, % of full)", worst * 100, 0, 0.2 );
+        CHECK_RANGE( "Ramp: B at the top is 5 V", bAt( 110 ), 4.95, 5.0 );
+        CHECK_RANGE( "Ramp: B halfway down is 2.5 V", bAt( 160 ), 2.45, 2.55 );
     }
 
-    printf( "-- velocity from Z (Level 99) --\n" );
-    r = gateRun( 5, Z_MAX );
+    printf( "-- velocity from Z (Level 99, envelope full) --\n" );
+    r = envRun( 10, Z_MAX );
     n = run( &r, 0.5 );
     CHECK_RANGE( "Z fully CW: A peak 5 V", peakA( 200, 500 ), 4.95, 5.05 );
-    r = gateRun( 5, Z_MIN );
+    r = envRun( 10, Z_MIN );
     n = run( &r, 0.5 );
     CHECK_RANGE( "Z fully CCW: A silent", peakA( 200, 500 ), 0, 0.001 );
     CHECK_RANGE( "Z fully CCW: B still 5 V (envelope only)", bAt( 400 ), 4.99, 5.0 );
-    r = gateRun( 5, 511 );
+    r = envRun( 10, 511 );
     n = run( &r, 0.5 );
     CHECK_RANGE( "Z at mid-scale: A about 2.5 V", peakA( 200, 500 ), 2.4, 2.6 );
-    r = gateRun( 5, 5 );
+    r = envRun( 10, 5 );
     n = run( &r, 0.5 );
     CHECK_RANGE( "Z within the bottom dead zone (5 counts): silent", peakA( 200, 500 ), 0, 0.001 );
+    r = envRun( 5, 511 );
+    n = run( &r, 0.5 );
+    CHECK_RANGE( "Y 5 V and Z mid-scale multiply: A about 1.25 V", peakA( 200, 500 ), 1.2, 1.3 );
 
     // continuous: turning the knob mid-note changes the level
-    r = gateRun( 5, 204 ); r.n = 3; r.atMs[2] = 200; r.gateV[2] = 5; r.velZ[2] = Z_MAX;
+    r = envRun( 10, 204 ); r.n = 3; r.atMs[2] = 200; r.envV[2] = 10; r.velZ[2] = Z_MAX;
     n = run( &r, 0.5 );
     CHECK_RANGE( "Continuous: before the change (~1 V)", peakA( 100, 190 ), 0.9, 1.1 );
     CHECK_RANGE( "Continuous: after Z goes to full mid-note (5 V)", peakA( 300, 500 ), 4.95, 5.05 );
@@ -208,46 +228,54 @@ int main( void )
         CHECK_RANGE( "Continuous: change is smoothed (largest step, V)", worst / (double)VOLT, 0, 0.06 );
     }
 
-    printf( "-- phase reset on gate --\n" );
+    printf( "-- zero-crossing start --\n" );
     {
         static int noteA[FS / 20];
         int len = FS / 20, i, maxDiff = 0, g0, g1;
-        // same note started at two different moments: identical output
-        r = gateRun( 5, Z_MAX ); r.p[kSbShape] = 0;
+        unsigned int inc;
+
+        r = envRun( 10, Z_MAX );
         n = run( &r, 0.2 );
-        g0 = idx( 10 ) + 1;     // first sample at/after 10 ms
-        while ( g0 > 0 && traceEnv[g0 - 1] > 0 ) g0--;
+        CHECK_RANGE( "Before the envelope rises: phase held at 0", (double)tracePhase[idx( 9 )], 0, 0 );
+        g0 = firstRunning( 0, n );
+        CHECK_RANGE( "Oscillator starts within 0.1 ms of the envelope rising (ms)", g0 * 1000.0 / FS - 10, 0, 0.1 );
+        CHECK_RANGE( "First running sample is a zero crossing (V)", traceA[g0] / (double)VOLT, 0, 0 );
         memcpy( noteA, &traceA[g0], sizeof noteA );
-        CHECK_RANGE( "First sample of a note is a zero crossing (V)", traceA[g0] / (double)VOLT, 0, 0 );
         r.atMs[1] = 13.37;
         n = run( &r, 0.2 );
-        g1 = idx( 13.37 ) + 1;
-        while ( g1 > 0 && traceEnv[g1 - 1] > 0 ) g1--;
+        g1 = firstRunning( 0, n );
         for ( i=0; i<len; ++i ) { int d = abs( traceA[g1 + i] - noteA[i] ); if ( d > maxDiff ) maxDiff = d; }
         CHECK_RANGE( "Notes started at different times are identical (max diff, V)", maxDiff / (double)VOLT, 0, 0 );
 
-        // second note after a full release: also identical, and starts at phase 0
-        r = gateRun( 5, Z_MAX ); r.p[kSbRelease] = 0;
-        r.n = 4; r.atMs[2] = 110; r.gateV[2] = 0; r.velZ[2] = Z_MAX; r.atMs[3] = 300.37; r.gateV[3] = 5; r.velZ[3] = Z_MAX;
-        n = run( &r, 0.5 );
-        g1 = idx( 300.37 ) + 1;                     // the gate sample (its phase is reset inside)
-        unsigned int inc0 = tracePhase[idx( 50 ) + 1] - tracePhase[idx( 50 )];
-        CHECK_RANGE( "After full release: envelope was silent before the gate", traceEnv[g1 - 1], 0, 0 );
-        CHECK_RANGE( "After full release: phase after the first sample = one step", (double)( tracePhase[g1 + 1] - inc0 ), 0, 0 );
-
-        // retrigger mid-release: phase keeps running, no jump in A
-        r = gateRun( 5, Z_MAX ); r.p[kSbRelease] = 60;
-        r.n = 4; r.atMs[2] = 100; r.gateV[2] = 0; r.velZ[2] = Z_MAX; r.atMs[3] = 250; r.gateV[3] = 5; r.velZ[3] = Z_MAX;
+        // a second note after the envelope returned to 0: restarts at phase 0
+        r = envRun( 10, Z_MAX ); r.n = 4;
+        r.atMs[2] = 100; r.envV[2] = 0; r.velZ[2] = Z_MAX;
+        r.atMs[3] = 200.37; r.envV[3] = 10; r.velZ[3] = Z_MAX;
         n = run( &r, 0.4 );
-        unsigned int inc = tracePhase[idx( 50 ) + 1] - tracePhase[idx( 50 )];
-        int resets = 0, during = 0, g = idx( 250 ) + 1;
-        for ( i=idx( 240 ); i<idx( 260 ); ++i ) if ( tracePhase[i] - tracePhase[i-1] != inc ) resets++;
-        for ( i=g + 1; i<g + FS / 1000; ++i ) { int d = abs( traceA[i] - traceA[i-1] ); if ( d > during ) during = d; }
-        CHECK_RANGE( "Retrigger mid-release: phase not reset (discontinuities)", resets, 0, 0 );
-        // an exponential attack's first step is its largest, so allow 10% over the steps after it;
-        // a phase reset here would jump by up to the current level (about 2.7 V)
-        CHECK_RANGE( "Retrigger mid-release: step at gate / largest attack step after", abs( traceA[g] - traceA[g-1] ) / (double)during, 0, 1.1 );
-        CHECK_RANGE( "Retrigger mid-release: step at gate (V, a click would be ~1-3 V)", abs( traceA[g] - traceA[g-1] ) / (double)VOLT, 0, 0.1 );
+        CHECK_RANGE( "Between notes: phase held at 0", (double)tracePhase[idx( 190 )], 0, 0 );
+        g1 = firstRunning( 150, n );
+        CHECK_RANGE( "Second note's first sample is a zero crossing (V)", traceA[g1] / (double)VOLT, 0, 0 );
+
+        // a dip that stays above 20 mV: keeps running, no restart
+        r = envRun( 10, Z_MAX ); r.n = 4;
+        r.atMs[2] = 100; r.envV[2] = 0.1; r.velZ[2] = Z_MAX;
+        r.atMs[3] = 150; r.envV[3] = 10; r.velZ[3] = Z_MAX;
+        n = run( &r, 0.3 );
+        inc = tracePhase[idx( 50 ) + 1] - tracePhase[idx( 50 )];
+        {
+            int resets = 0;
+            for ( i=idx( 90 ); i<idx( 200 ); ++i ) if ( tracePhase[i + 1] - tracePhase[i] != inc ) resets++;
+            CHECK_RANGE( "Dip to 0.1 V: oscillator keeps running (discontinuities)", resets, 0, 0 );
+        }
+
+        // hysteresis: from silence, 30 mV (between 20 and 50 mV) does not start it
+        r = envRun( 0.03, Z_MAX );
+        n = run( &r, 0.2 );
+        CHECK_RANGE( "From silence, 30 mV: phase stays held", (double)tracePhase[idx( 190 )], 0, 0 );
+        // ...but once running, falling to 30 mV keeps it running
+        r = envRun( 10, Z_MAX ); r.n = 3; r.atMs[2] = 100; r.envV[2] = 0.03; r.velZ[2] = Z_MAX;
+        n = run( &r, 0.3 );
+        CHECK_RANGE( "Running, then 30 mV: keeps running", (double)( tracePhase[idx( 250 ) + 1] - tracePhase[idx( 250 )] ), inc, inc );
     }
 
     printf( "-- shape, drive, level --\n" );
@@ -255,15 +283,15 @@ int main( void )
     for ( k=0; k<4; ++k )
     {
         char label[64];
-        r = gateRun( 5, Z_MAX ); r.p[kSbShape] = shapes[k];
+        r = envRun( 10, Z_MAX ); r.p[kSbShape] = shapes[k];
         n = run( &r, 1.0 );
         snprintf( label, sizeof label, "Shape %d: pitch unchanged", shapes[k] );
         CHECK_RANGE( label, freqA( 200, 1000 ), 65.0, 65.8 );
     }
-    r = gateRun( 5, Z_MAX ); r.p[kSbDrive] = 99;
+    r = envRun( 10, Z_MAX ); r.p[kSbDrive] = 99;
     n = run( &r, 0.5 );
     CHECK_RANGE( "Drive 99: peak stays <= 5 V", peakA( 200, 500 ), 4.5, 5.05 );
-    r = gateRun( 5, Z_MAX ); r.p[kSbLevel] = 50;
+    r = envRun( 10, Z_MAX ); r.p[kSbLevel] = 50;
     n = run( &r, 0.5 );
     CHECK_RANGE( "Level 50: about 2.5 V", peakA( 200, 500 ), 2.45, 2.55 );
     r.p[kSbLevel] = 0;

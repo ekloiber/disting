@@ -1,14 +1,13 @@
 // A1: Sub voice
 //
 //   X : V/oct pitch, 0 V = C4 before Octave (factory-calibrated input)
-//   Y : gate (high above 1 V, low below 0.5 V)
+//   Y : envelope CV, 0 V = silent .. 10 V = full (linear)
 //   Z : velocity, knob + jack: knob fully CCW = silent, fully CW = full
-//   A : sub (Level 99 = 5 V peak at full velocity)
-//   B : envelope, 0..5 V
+//   A : sub (Level 99 = 5 V peak at full envelope and velocity)
+//   B : the envelope in use, 0..5 V
 //
-// The envelope rises (Attack) while the gate is high, holds at full, and
-// falls (Release) when it goes low. A new gate during the release attacks
-// again from the current level.
+// The sub's level follows the envelope on Y directly; there is no internal
+// envelope. Near 0 V the waveform waits at a zero crossing.
 //
 // The DSP itself is in subBassDSP.c; this file connects it to the framework
 // (calibrated I/O, parameters, display, menu).
@@ -34,8 +33,6 @@ void subBass()
         [kSbOctave]  = "Octave",
         [kSbFine]    = "Fine",
         [kSbQuant]   = "Quant",
-        [kSbAttack]  = "Attack",
-        [kSbRelease] = "Release",
     };
 
     // min, max, default
@@ -46,8 +43,6 @@ void subBass()
         [3*kSbOctave]  =  -4,  0, -2,
         [3*kSbFine]    = -50, 50,  0,
         [3*kSbQuant]   =   0,  1,  1,
-        [3*kSbAttack]  =   0, 99, 10,
-        [3*kSbRelease] =   0, 99, 30,
     };
     setParameterRanges( kSbNumParams, ranges );
 
@@ -63,7 +58,7 @@ void subBass()
     {
         IDLE();
 
-        // calibrated inputs, volts .19: X = pitch, Y = gate
+        // calibrated inputs, volts .19: X = pitch, Y = envelope
         int vX = ( ( inL - A[0] ) * Br[0] ) >> 24;
         int vY = ( ( inR - A[1] ) * Br[1] ) >> 24;
 
