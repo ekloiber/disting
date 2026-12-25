@@ -14,6 +14,10 @@ changing XC32 version):
 
     python3 tools/build_plib.py
 
+If third_party/microchip_plib/ exists (made by tools/vendor_plib.py), the
+sources and headers there are used, so only the compiler is needed from XC32.
+Otherwise it uses XC32's own pic32-libs/peripheral sources and headers.
+
 It finds the newest XC32 under /Applications/microchip/xc32 (macOS),
 /opt/microchip/xc32 (Linux) or C:\\Program Files\\Microchip\\xc32 (Windows),
 and the newest PIC32MX device pack under MPLAB X's packs folder. Override
@@ -35,6 +39,7 @@ DEVICE = "32MX170F256D"
 LIBNAME = "libmchp_peripheral_%s.a" % DEVICE
 REPO = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 OUT_DIR = os.path.join(REPO, "hello_disting_mk4", "plib")
+VENDOR = os.path.join(REPO, "third_party", "microchip_plib")
 
 # plib functions the firmware calls (from the link errors with XC32 v6)
 REQUIRED = """
@@ -73,7 +78,10 @@ def find_xc32():
 
 
 def find_dfp():
-    cands = []
+    # the pack "make dfp" fetched into the repo comes first, as in the Makefile
+    cands = glob.glob(os.path.join(REPO, ".dfp", "PIC32MX_DFP", "*"))
+    if cands:
+        return newest(cands)
     for root in MPLABX_ROOTS:
         cands += glob.glob(os.path.join(root, "v*", "packs", "Microchip", "PIC32MX_DFP", "*"))
     home = os.path.expanduser("~")
@@ -94,6 +102,11 @@ def main():
     ap.add_argument("--dfp", help="PIC32MX_DFP folder, e.g. .../packs/Microchip/PIC32MX_DFP/1.7.380")
     ap.add_argument("--keep", action="store_true", help="keep object files and the compile log")
     ap.add_argument("-v", "--verbose", action="store_true", help="show why each skipped file failed")
+    ap.add_argument("--from-xc32", action="store_true",
+                    help="use XC32's sources and headers even if third_party/microchip_plib exists")
+    ap.add_argument("--list-needed", metavar="FILE",
+                    help="write the source files (relative to the source root) that the firmware's "
+                         "plib functions need, including their dependencies")
     a = ap.parse_args()
 
     xc32 = a.xc32 or find_xc32()
@@ -102,14 +115,19 @@ def main():
     dfp = a.dfp or find_dfp()
     if not dfp:
         sys.exit("PIC32MX device pack not found; pass --dfp <PIC32MX_DFP/version folder>")
-    src_root = os.path.join(xc32, "pic32-libs", "peripheral")
+    if os.path.isdir(os.path.join(VENDOR, "src")) and not a.from_xc32:
+        src_root = os.path.join(VENDOR, "src")
+        libs_include = os.path.join(VENDOR, "include")
+    else:
+        src_root = os.path.join(xc32, "pic32-libs", "peripheral")
+        libs_include = os.path.join(xc32, "pic32-libs", "include")
     if not os.path.isdir(src_root):
         sys.exit("no peripheral library source at %s" % src_root)
     gcc, ar, nm = tool(xc32, "xc32-gcc"), tool(xc32, "xc32-ar"), tool(xc32, "xc32-nm")
-    libs_include = os.path.join(xc32, "pic32-libs", "include")
 
     print("XC32:        %s" % xc32)
     print("device pack: %s" % dfp)
+    print("headers:     %s" % libs_include)
 
     sources = sorted(glob.glob(os.path.join(src_root, "**", "*.c"), recursive=True) +
                      glob.glob(os.path.join(src_root, "**", "*.S"), recursive=True))
@@ -130,12 +148,13 @@ def main():
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         return src, obj if r.returncode == 0 else None, r.stdout
 
-    ok, failed, log = [], [], []
+    ok, failed, log, obj_src = [], [], [], {}
     with concurrent.futures.ThreadPoolExecutor(max_workers=os.cpu_count() or 4) as ex:
         for src, obj, out in ex.map(compile_one, enumerate(sources)):
             rel = os.path.relpath(src, src_root)
             if obj:
                 ok.append(obj)
+                obj_src[os.path.basename(obj)] = rel
             else:
                 failed.append(rel)
                 log.append("==== %s\n%s" % (rel, out))
@@ -162,10 +181,37 @@ def main():
             member = line[:-1]
             continue
         parts = line.split()
-        if len(parts) == 3 and parts[1] in "TtDdBbRrSsGg":
+        if len(parts) == 3 and parts[1] in "TtDdBbRrSsGgCcVvWw":
             defined.setdefault(parts[2], set()).add(member)
     missing = [s for s in REQUIRED if s not in defined]
     dupes = [s for s in REQUIRED if s in defined and len(defined[s]) > 1]
+
+    if a.list_needed and not missing:
+        # objects that define a required function, plus whatever they in turn
+        # need from other objects in the library
+        r = subprocess.run([nm, "--undefined-only", lib], stdout=subprocess.PIPE,
+                           universal_newlines=True, check=True)
+        undef, member = {}, None
+        for line in r.stdout.splitlines():
+            if line.endswith(":") and line.strip():
+                member = line[:-1]
+                continue
+            parts = line.split()
+            if parts:
+                undef.setdefault(member, set()).add(parts[-1])
+        need = {sorted(defined[s])[0] for s in REQUIRED}
+        todo = list(need)
+        while todo:
+            m = todo.pop()
+            for sym in undef.get(m, ()):
+                if sym in defined:
+                    dep = sorted(defined[sym])[0]
+                    if dep not in need:
+                        need.add(dep)
+                        todo.append(dep)
+        with open(a.list_needed, "w") as f:
+            f.write("\n".join(sorted(obj_src[m] for m in need)) + "\n")
+        print("needed:      %d source files listed in %s" % (len(need), a.list_needed))
 
     if not a.keep:
         shutil.rmtree(build, ignore_errors=True)

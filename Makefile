@@ -31,9 +31,12 @@ DFP  ?= $(firstword $(lastword $(sort $(wildcard .dfp/PIC32MX_DFP/*))) \
 
 DFP_ABS  := $(abspath $(DFP))
 
-# legacy plib headers: XC32 keeps them in different places across versions and
-# installs; use the first folder that has each, searched after the normal paths
-PLIB_HDR_DIRS := $(XC32)/pic32m/include $(XC32)/pic32mx/include $(XC32)/pic32-libs/include
+# legacy plib headers: the copy vendored in third_party/microchip_plib (made by
+# tools/vendor_plib.py) if present; otherwise look inside XC32, which keeps them
+# in different places across versions and installs. Searched after the normal paths.
+VENDOR_INC    := third_party/microchip_plib/include
+PLIB_HDR_DIRS := $(abspath $(VENDOR_INC))
+PLIB_HDR_DIRS += $(XC32)/pic32m/include $(XC32)/pic32mx/include $(XC32)/pic32-libs/include
 find_hdr       = $(or $(patsubst %/$(1),%,$(firstword $(wildcard $(addsuffix /$(1),$(PLIB_HDR_DIRS))))),$(patsubst %/$(1),%,$(firstword $(shell find "$(XC32)" -name $(1) -not -path "*/lega-c/*" 2>/dev/null))))
 PLIB_H_DIR    := $(call find_hdr,plib.h)
 GTD_H_DIR     := $(call find_hdr,GenericTypeDefs.h)

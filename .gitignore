@@ -35,3 +35,4 @@
 # command-line build output and the device pack fetched by "make dfp"
 /build/
 /.dfp/
+__pycache__/
