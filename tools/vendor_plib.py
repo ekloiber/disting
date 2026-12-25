@@ -60,7 +60,7 @@ def main():
     if os.path.exists(DEST) and not a.force:
         sys.exit("%s already exists; pass --force to replace it" % DEST)
 
-    hdr_dirs = ["pic32m/include", "pic32mx/include", "pic32-libs/include"]
+    hdr_dirs = ["pic32m/include", "pic32mx/include", "pic32mx", "pic32-libs/include"]
     plib_h = find_file(xc32, "plib.h", hdr_dirs)
     gtd_h = find_file(xc32, "GenericTypeDefs.h", hdr_dirs)
     if not plib_h or not gtd_h:
@@ -69,7 +69,15 @@ def main():
     if not os.path.isdir(periph_h):
         sys.exit("no peripheral/ header folder next to %s" % plib_h)
     src_root = os.path.join(xc32, "pic32-libs", "peripheral")
+    if not os.path.isdir(src_root):
+        # look for a moved copy: a "peripheral" folder holding .c files
+        for root, dirs, files in os.walk(xc32):
+            if os.path.basename(root) == "peripheral" and any(
+                    f.endswith(".c") for _, _, fs in os.walk(root) for f in fs):
+                src_root = root
+                break
     have_src = os.path.isdir(src_root)
+    print("plib.h:      %s\nsources:     %s" % (plib_h, src_root if have_src else "(none)"))
     built_lib = os.path.join(build_plib.OUT_DIR, build_plib.LIBNAME)
     if not have_src:
         if not os.path.isfile(built_lib):
@@ -90,7 +98,8 @@ def main():
         with tempfile.TemporaryDirectory() as tmp:
             listing = os.path.join(tmp, "needed.txt")
             cmd = [sys.executable, os.path.join(HERE, "build_plib.py"), "--xc32", xc32,
-                   "--from-xc32", "--list-needed", listing]
+                   "--from-xc32", "--list-needed", listing, "--src", src_root,
+                   "--include", os.pathsep.join(sorted({os.path.dirname(plib_h), os.path.dirname(gtd_h)}))]
             if a.dfp:
                 cmd += ["--dfp", a.dfp]
             subprocess.run(cmd, check=True)

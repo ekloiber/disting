@@ -102,6 +102,8 @@ def main():
     ap.add_argument("--dfp", help="PIC32MX_DFP folder, e.g. .../packs/Microchip/PIC32MX_DFP/1.7.380")
     ap.add_argument("--keep", action="store_true", help="keep object files and the compile log")
     ap.add_argument("-v", "--verbose", action="store_true", help="show why each skipped file failed")
+    ap.add_argument("--src", help="plib source folder (default: XC32's pic32-libs/peripheral)")
+    ap.add_argument("--include", help="folder holding GenericTypeDefs.h and plib.h for the plib sources")
     ap.add_argument("--from-xc32", action="store_true",
                     help="use XC32's sources and headers even if third_party/microchip_plib exists")
     ap.add_argument("--list-needed", metavar="FILE",
@@ -123,8 +125,8 @@ def main():
         src_root = os.path.join(VENDOR, "src")
         libs_include = os.path.join(VENDOR, "include")
     else:
-        src_root = os.path.join(xc32, "pic32-libs", "peripheral")
-        libs_include = os.path.join(xc32, "pic32-libs", "include")
+        src_root = a.src or os.path.join(xc32, "pic32-libs", "peripheral")
+        libs_include = a.include or os.path.join(xc32, "pic32-libs", "include")
     if not os.path.isdir(src_root):
         sys.exit("no peripheral library source at %s" % src_root)
     gcc, ar, nm = tool(xc32, "xc32-gcc"), tool(xc32, "xc32-ar"), tool(xc32, "xc32-nm")
@@ -147,7 +149,7 @@ def main():
         cmd = [gcc, "-mprocessor=" + DEVICE, "-mdfp=" + dfp, "-c", "-O1",
                "-fgnu89-inline", "-fno-common", "-w",
                "-D_SUPPRESS_PLIB_WARNING", "-D_DISABLE_OPENADC10_CONFIGPORT_WARNING",
-               "-I", os.path.dirname(src), "-idirafter", libs_include,
+               "-I", os.path.dirname(src)] + sum((["-idirafter", d] for d in libs_include.split(os.pathsep)), []) + [
                src, "-o", obj]
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         return src, obj if r.returncode == 0 else None, r.stdout
