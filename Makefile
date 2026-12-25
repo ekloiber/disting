@@ -34,8 +34,9 @@ DFP_ABS  := $(abspath $(DFP))
 # legacy plib headers: XC32 keeps them in different places across versions and
 # installs; use the first folder that has each, searched after the normal paths
 PLIB_HDR_DIRS := $(XC32)/pic32m/include $(XC32)/pic32mx/include $(XC32)/pic32-libs/include
-PLIB_H_DIR    := $(patsubst %/plib.h,%,$(firstword $(wildcard $(addsuffix /plib.h,$(PLIB_HDR_DIRS)))))
-GTD_H_DIR     := $(patsubst %/GenericTypeDefs.h,%,$(firstword $(wildcard $(addsuffix /GenericTypeDefs.h,$(PLIB_HDR_DIRS)))))
+find_hdr       = $(or $(patsubst %/$(1),%,$(firstword $(wildcard $(addsuffix /$(1),$(PLIB_HDR_DIRS))))),$(patsubst %/$(1),%,$(firstword $(shell find "$(XC32)" -name $(1) -not -path "*/lega-c/*" 2>/dev/null))))
+PLIB_H_DIR    := $(call find_hdr,plib.h)
+GTD_H_DIR     := $(call find_hdr,GenericTypeDefs.h)
 PLIB_INCS     := $(addprefix -idirafter ,$(sort $(PLIB_H_DIR) $(GTD_H_DIR)))
 CC       := $(XC32)/bin/xc32-gcc
 BIN2HEX  := $(XC32)/bin/xc32-bin2hex
@@ -59,8 +60,8 @@ check-tools:
 	@test -x "$(CC)" || { echo "XC32 not found. Install it, or run: make XC32=/path/to/xc32/vX.YY"; exit 1; }
 	@test -d "$(DFP)" || { echo "PIC32MX device pack not found. Run: make dfp"; exit 1; }
 	@test -n "$(PLIB_H_DIR)" || { echo "plib.h not found under $(XC32) (pic32m/include, pic32mx/include or pic32-libs/include)."; echo "Install Microchip's PIC32 Legacy Peripheral Libraries into this XC32, or copy plib.h and the peripheral/ folder into $(XC32)/pic32m/include."; exit 1; }
-	@test -n "$(GTD_H_DIR)" || { echo "GenericTypeDefs.h not found under $(XC32)."; exit 1; }
-	@echo "XC32: $(XC32)   device pack: $(DFP_ABS)   plib headers: $(PLIB_H_DIR)"
+	@test -n "$(GTD_H_DIR)" || { echo "GenericTypeDefs.h not found anywhere under $(XC32)."; echo "Copy it from another XC32 install or the Legacy Peripheral Libraries into $(XC32)/pic32m/include."; exit 1; }
+	@echo "XC32: $(XC32)   device pack: $(DFP_ABS)   plib.h: $(PLIB_H_DIR)   GenericTypeDefs.h: $(GTD_H_DIR)"
 
 $(OUT)/%.o: $(SRC_DIR)/%.c | check-tools $(OUT)
 	"$(CC)" $(CFLAGS) -c $< -o $@
