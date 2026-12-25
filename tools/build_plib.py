@@ -123,7 +123,9 @@ def main():
         return
     if os.path.isdir(os.path.join(VENDOR, "src")) and not a.from_xc32:
         src_root = os.path.join(VENDOR, "src")
-        libs_include = os.path.join(VENDOR, "include")
+        libs_include = os.path.join(VENDOR, "src_include")
+        if not os.path.isdir(libs_include):
+            libs_include = os.path.join(VENDOR, "include")
     else:
         src_root = a.src or os.path.join(xc32, "pic32-libs", "peripheral")
         libs_include = a.include or os.path.join(xc32, "pic32-libs", "include")
@@ -150,7 +152,7 @@ def main():
                "-fgnu89-inline", "-fno-common", "-w",
                "-D_SUPPRESS_PLIB_WARNING", "-D_DISABLE_OPENADC10_CONFIGPORT_WARNING",
                "-I", os.path.dirname(src)] + sum((["-idirafter", d] for d in libs_include.split(os.pathsep)), []) + [
-               src, "-o", obj]
+               "-MD", "-MF", obj[:-2] + ".d", src, "-o", obj]
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
         return src, obj if r.returncode == 0 else None, r.stdout
 
@@ -165,7 +167,8 @@ def main():
                 failed.append(rel)
                 log.append("==== %s\n%s" % (rel, out))
     print("compiled:    %d ok, %d skipped (not for this chip, or needs other headers)" % (len(ok), len(failed)))
-    if a.verbose:
+    if src_root.startswith(VENDOR) and failed:
+        a.verbose = True  # every vendored file is needed, so show why it failed
         print("\n".join(log))
     with open(os.path.join(OUT_DIR, "build_plib.log"), "w") as f:
         f.write("\n".join(log))
@@ -215,8 +218,21 @@ def main():
                     if dep not in need:
                         need.add(dep)
                         todo.append(dep)
+        # the headers each needed source was compiled with (from -MD, which includes system headers)
+        hdrs = set()
+        for m in need:
+            with open(os.path.join(build, m[:-2] + ".d")) as f:
+                dep = f.read().replace("\\\n", " ")
+            dep = dep.split(":", 1)[1] if ":" in dep else ""
+            for tok in dep.replace("\\ ", "\0").split():
+                tok = tok.replace("\0", " ")
+                if tok.endswith(":"):
+                    continue
+                if not tok.endswith((".c", ".S", ".s")):
+                    hdrs.add(os.path.abspath(tok))
         with open(a.list_needed, "w") as f:
-            f.write("\n".join(sorted(obj_src[m] for m in need)) + "\n")
+            f.write("".join("src\t%s\n" % obj_src[m] for m in sorted(need)))
+            f.write("".join("hdr\t%s\n" % h for h in sorted(hdrs)))
         print("needed:      %d source files listed in %s" % (len(need), a.list_needed))
 
     if not a.keep:

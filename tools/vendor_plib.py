@@ -92,7 +92,7 @@ def main():
         missing = [f for f in build_plib.REQUIRED if f not in syms]
         if missing:
             sys.exit("the built library is missing: %s" % ", ".join(missing))
-        needed = []
+        needed, dep_hdrs = [], []
     else:
         # find which source files the firmware needs by building from XC32's copy
         with tempfile.TemporaryDirectory() as tmp:
@@ -103,7 +103,10 @@ def main():
             if a.dfp:
                 cmd += ["--dfp", a.dfp]
             subprocess.run(cmd, check=True)
-            needed = [l.strip() for l in open(listing) if l.strip()]
+            rows = [l.rstrip("\n").split("\t", 1) for l in open(listing) if l.strip()]
+        needed = [v for k, v in rows if k == "src"]
+        dep_hdrs = [v for k, v in rows if k == "hdr"]
+        inc_dirs = sorted({os.path.dirname(plib_h), os.path.dirname(gtd_h)})
 
     if os.path.exists(DEST):
         shutil.rmtree(DEST)
@@ -113,6 +116,19 @@ def main():
     shutil.copy2(plib_h, inc)
     shutil.copy2(gtd_h, inc)
     shutil.copytree(periph_h, os.path.join(inc, "peripheral"))
+    if have_src:
+        # headers the needed sources were compiled with: those from the source
+        # tree go next to the sources; those from XC32's include folders go into
+        # src_include/, kept apart from include/ (which the firmware uses)
+        # because XC32's private copies can differ from the public headers
+        sinc = os.path.join(DEST, "src_include")
+        for h in dep_hdrs:
+            for base, dest in [(src_root, src)] + [(d, sinc) for d in inc_dirs]:
+                rel = os.path.relpath(h, base)
+                if not rel.startswith(".."):
+                    os.makedirs(os.path.dirname(os.path.join(dest, rel)), exist_ok=True)
+                    shutil.copy2(h, os.path.join(dest, rel))
+                    break
     if not have_src:
         os.makedirs(os.path.join(DEST, "lib"))
         shutil.copy2(built_lib, os.path.join(DEST, "lib"))
@@ -130,13 +146,14 @@ def main():
                 shutil.copy2(os.path.join(src_root, d, name), os.path.join(src, d, name))
 
     if have_src:
-        what = "- `src/`: the %d plib source files this firmware links, from `pic32-libs/peripheral`\n" % len(needed)
+        what = ("- `src/`: the %d plib source files this firmware links\n"
+                "- `src_include/`: the XC32 headers those sources were compiled with\n" % len(needed))
     else:
         what = "- `lib/`: `%s`, built from XC32's plib sources by `tools/build_plib.py`\n" % build_plib.LIBNAME
     with open(os.path.join(DEST, "README.md"), "w") as f:
         f.write("# Microchip legacy PIC32 peripheral library (plib), vendored\n\n"
                 "Copied from XC32 `%s` by `tools/vendor_plib.py`.\n\n"
-                "- `include/`: `plib.h`, `peripheral/`, `GenericTypeDefs.h`\n%s\n"
+                "- `include/`: `plib.h`, `peripheral/`, `GenericTypeDefs.h` (used by the firmware)\n%s\n"
                 "These files are Microchip's and keep the license terms in their headers.\n"
                 % (os.path.basename(xc32.rstrip("/")), what))
 
