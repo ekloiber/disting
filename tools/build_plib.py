@@ -137,8 +137,13 @@ def main():
     print("device pack: %s" % dfp)
     print("headers:     %s" % libs_include)
 
-    sources = sorted(glob.glob(os.path.join(src_root, "**", "*.c"), recursive=True) +
-                     glob.glob(os.path.join(src_root, "**", "*.S"), recursive=True))
+    manifest = os.path.join(VENDOR, "sources.txt")
+    if src_root.startswith(VENDOR) and os.path.isfile(manifest):
+        # only the listed files: others in src/ are only ever #included
+        sources = [os.path.join(src_root, l.strip()) for l in open(manifest) if l.strip()]
+    else:
+        sources = sorted(glob.glob(os.path.join(src_root, "**", "*.c"), recursive=True) +
+                         glob.glob(os.path.join(src_root, "**", "*.S"), recursive=True))
     print("sources:     %d files under %s" % (len(sources), src_root))
 
     build = os.path.join(OUT_DIR, "obj")
@@ -224,11 +229,11 @@ def main():
             with open(os.path.join(build, m[:-2] + ".d")) as f:
                 dep = f.read().replace("\\\n", " ")
             dep = dep.split(":", 1)[1] if ":" in dep else ""
-            for tok in dep.replace("\\ ", "\0").split():
-                tok = tok.replace("\0", " ")
-                if tok.endswith(":"):
-                    continue
-                if not tok.endswith((".c", ".S", ".s")):
+            toks = [t.replace("\0", " ") for t in dep.replace("\\ ", "\0").split()]
+            # the first one is the source itself; the rest are everything it
+            # #includes, which can be .c files too
+            for tok in toks[1:]:
+                if not tok.endswith(":"):
                     hdrs.add(os.path.abspath(tok))
         with open(a.list_needed, "w") as f:
             f.write("".join("src\t%s\n" % obj_src[m] for m in sorted(need)))

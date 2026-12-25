@@ -129,6 +129,8 @@ def main():
                     os.makedirs(os.path.dirname(os.path.join(dest, rel)), exist_ok=True)
                     shutil.copy2(h, os.path.join(dest, rel))
                     break
+        with open(os.path.join(DEST, "sources.txt"), "w") as f:
+            f.write("".join(r + "\n" for r in needed))
     if not have_src:
         os.makedirs(os.path.join(DEST, "lib"))
         shutil.copy2(built_lib, os.path.join(DEST, "lib"))
