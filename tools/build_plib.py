@@ -115,6 +115,10 @@ def main():
     dfp = a.dfp or find_dfp()
     if not dfp:
         sys.exit("PIC32MX device pack not found; pass --dfp <PIC32MX_DFP/version folder>")
+    if (os.path.isfile(os.path.join(VENDOR, "lib", LIBNAME)) and not os.path.isdir(os.path.join(VENDOR, "src"))
+            and not a.from_xc32 and not a.list_needed):
+        print("Using the prebuilt library in %s; nothing to build." % os.path.join(VENDOR, "lib"))
+        return
     if os.path.isdir(os.path.join(VENDOR, "src")) and not a.from_xc32:
         src_root = os.path.join(VENDOR, "src")
         libs_include = os.path.join(VENDOR, "include")

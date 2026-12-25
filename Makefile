@@ -15,7 +15,14 @@ SRC_DIR  := hello_disting_mk4
 OUT      := build
 NAME     := sub_voice
 LDSCRIPT := $(SRC_DIR)/pic32mx170f256b_1-31_for_bootloader.ld
+# plib: a prebuilt copy vendored by tools/vendor_plib.py if there is one,
+# otherwise built locally by tools/build_plib.py
+VENDOR_LIB := third_party/microchip_plib/lib
+ifneq ($(wildcard $(VENDOR_LIB)/libmchp_peripheral_$(DEVICE).a),)
+PLIB_DIR := $(VENDOR_LIB)
+else
 PLIB_DIR := $(SRC_DIR)/plib
+endif
 PLIB     := $(PLIB_DIR)/libmchp_peripheral_$(DEVICE).a
 
 SOURCES  := i2c.c calibrate.c display.c presets.c favourites.c algorithms.c \

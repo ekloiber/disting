@@ -5,6 +5,8 @@ firmware uses out of an XC32 install and into the repo:
 
     third_party/microchip_plib/include/   plib.h, peripheral/, GenericTypeDefs.h
     third_party/microchip_plib/src/       only the plib sources the firmware links
+or, if XC32 no longer has the plib sources (pic32-libs/peripheral):
+    third_party/microchip_plib/lib/       the library already built by build_plib.py
 
 Run it once on a machine where the build already works, then commit the folder:
 
@@ -67,18 +69,32 @@ def main():
     if not os.path.isdir(periph_h):
         sys.exit("no peripheral/ header folder next to %s" % plib_h)
     src_root = os.path.join(xc32, "pic32-libs", "peripheral")
-    if not os.path.isdir(src_root):
-        sys.exit("no plib sources at %s" % src_root)
-
-    # find which source files the firmware needs by building from XC32's copy
-    with tempfile.TemporaryDirectory() as tmp:
-        listing = os.path.join(tmp, "needed.txt")
-        cmd = [sys.executable, os.path.join(HERE, "build_plib.py"), "--xc32", xc32,
-               "--from-xc32", "--list-needed", listing]
-        if a.dfp:
-            cmd += ["--dfp", a.dfp]
-        subprocess.run(cmd, check=True)
-        needed = [l.strip() for l in open(listing) if l.strip()]
+    have_src = os.path.isdir(src_root)
+    built_lib = os.path.join(build_plib.OUT_DIR, build_plib.LIBNAME)
+    if not have_src:
+        if not os.path.isfile(built_lib):
+            sys.exit("XC32 has no plib sources (%s) and there is no built library at %s.\n"
+                     "Reinstall XC32 (it includes pic32-libs), or copy a built %s there."
+                     % (src_root, built_lib, build_plib.LIBNAME))
+        print("XC32 has no plib sources; vendoring the library already built at %s" % built_lib)
+        nm = build_plib.tool(xc32, "xc32-nm")
+        r = subprocess.run([nm, "--defined-only", built_lib], stdout=subprocess.PIPE,
+                           universal_newlines=True, check=True)
+        syms = {l.split()[2] for l in r.stdout.splitlines() if len(l.split()) == 3}
+        missing = [f for f in build_plib.REQUIRED if f not in syms]
+        if missing:
+            sys.exit("the built library is missing: %s" % ", ".join(missing))
+        needed = []
+    else:
+        # find which source files the firmware needs by building from XC32's copy
+        with tempfile.TemporaryDirectory() as tmp:
+            listing = os.path.join(tmp, "needed.txt")
+            cmd = [sys.executable, os.path.join(HERE, "build_plib.py"), "--xc32", xc32,
+                   "--from-xc32", "--list-needed", listing]
+            if a.dfp:
+                cmd += ["--dfp", a.dfp]
+            subprocess.run(cmd, check=True)
+            needed = [l.strip() for l in open(listing) if l.strip()]
 
     if os.path.exists(DEST):
         shutil.rmtree(DEST)
@@ -88,6 +104,9 @@ def main():
     shutil.copy2(plib_h, inc)
     shutil.copy2(gtd_h, inc)
     shutil.copytree(periph_h, os.path.join(inc, "peripheral"))
+    if not have_src:
+        os.makedirs(os.path.join(DEST, "lib"))
+        shutil.copy2(built_lib, os.path.join(DEST, "lib"))
 
     # each source plus every header in its folder (sources include local
     # headers, compiled with -I <their folder>)
@@ -101,21 +120,25 @@ def main():
             if name.lower().endswith((".h", ".inc")):
                 shutil.copy2(os.path.join(src_root, d, name), os.path.join(src, d, name))
 
+    if have_src:
+        what = "- `src/`: the %d plib source files this firmware links, from `pic32-libs/peripheral`\n" % len(needed)
+    else:
+        what = "- `lib/`: `%s`, built from XC32's plib sources by `tools/build_plib.py`\n" % build_plib.LIBNAME
     with open(os.path.join(DEST, "README.md"), "w") as f:
         f.write("# Microchip legacy PIC32 peripheral library (plib), vendored\n\n"
-                "Copied from XC32 at `%s` by `tools/vendor_plib.py`.\n\n"
-                "- `include/`: `plib.h`, `peripheral/`, `GenericTypeDefs.h`\n"
-                "- `src/`: the %d plib source files this firmware links, from `pic32-libs/peripheral`\n\n"
+                "Copied from XC32 `%s` by `tools/vendor_plib.py`.\n\n"
+                "- `include/`: `plib.h`, `peripheral/`, `GenericTypeDefs.h`\n%s\n"
                 "These files are Microchip's and keep the license terms in their headers.\n"
-                % (os.path.basename(xc32.rstrip("/")), len(needed)))
+                % (os.path.basename(xc32.rstrip("/")), what))
 
     n = sum(len(fs) for _, _, fs in os.walk(DEST))
     print("\nvendored %d files into %s" % (n, os.path.relpath(DEST, build_plib.REPO)))
-    print("checking the library builds from the vendored copy...")
-    cmd = [sys.executable, os.path.join(HERE, "build_plib.py"), "--xc32", xc32]
-    if a.dfp:
-        cmd += ["--dfp", a.dfp]
-    subprocess.run(cmd, check=True)
+    if have_src:
+        print("checking the library builds from the vendored copy...")
+        cmd = [sys.executable, os.path.join(HERE, "build_plib.py"), "--xc32", xc32]
+        if a.dfp:
+            cmd += ["--dfp", a.dfp]
+        subprocess.run(cmd, check=True)
     print("\nnext: make clean && make, then\n"
           "  git add third_party/microchip_plib && git commit -m \"Vendor legacy plib\" && git push")
 

@@ -36,3 +36,5 @@
 /build/
 /.dfp/
 __pycache__/
+# ...but keep the prebuilt plib vendored by tools/vendor_plib.py
+!/third_party/microchip_plib/lib/*.a
