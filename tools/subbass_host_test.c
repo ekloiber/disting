@@ -173,11 +173,30 @@ int main( void )
     CHECK_RANGE( "Y at 12 V: clamped to full (A 5 V)", peakA( 200, 500 ), 4.95, 5.05 );
     CHECK_RANGE( "Y at 12 V: B 5 V", bAt( 400 ), 4.99, 5.0 );
 
-    // a step to 10 V: tracked within half a millisecond, and back down as fast
+    // an instant step to 10 V and back: ramped over the minimum 2 ms rise / 5 ms fall
     r = envRun( 10, Z_MAX ); r.n = 3; r.atMs[2] = 200; r.envV[2] = 0; r.velZ[2] = Z_MAX;
     n = run( &r, 0.4 );
-    CHECK_RANGE( "Step up: envelope at 99% within 0.5 ms", envAt( 10.5 ), 0.99, 1.0 );
-    CHECK_RANGE( "Step down: envelope below 1% within 0.5 ms", envAt( 200.5 ), 0, 0.01 );
+    CHECK_RANGE( "Step up: halfway after 1 ms", envAt( 11 ), 0.45, 0.55 );
+    CHECK_RANGE( "Step up: full by 2.2 ms", envAt( 12.2 ), 0.999, 1.0 );
+    CHECK_RANGE( "Step down: halfway after 2.5 ms", envAt( 202.5 ), 0.45, 0.55 );
+    CHECK_RANGE( "Step down: silent by 5.3 ms", envAt( 205.3 ), 0, 0.001 );
+    {
+        // the sine alone moves up to ~0.03 V per sample at 65 Hz, 5 V; an unlimited
+        // step would jump by up to 5 V
+        int i, up = 0, down = 0;
+        for ( i=idx( 9 ); i<idx( 20 ); ++i ) { int d = abs( traceA[i] - traceA[i-1] ); if ( d > up ) up = d; }
+        for ( i=idx( 199 ); i<idx( 210 ); ++i ) { int d = abs( traceA[i] - traceA[i-1] ); if ( d > down ) down = d; }
+        CHECK_RANGE( "Instant attack: largest step in A (V)", up / (double)VOLT, 0, 0.07 );
+        CHECK_RANGE( "Instant release: largest step in A (V)", down / (double)VOLT, 0, 0.07 );
+    }
+    // a slower envelope (10 ms rise) is not slowed
+    memset( &r, 0, sizeof r ); memcpy( r.p, kDefaults, sizeof r.p ); r.p[kSbLevel] = 99;
+    r.ramp = 1; r.n = 3;
+    r.atMs[0] = 0;  r.envV[0] = 0;  r.velZ[0] = Z_MAX;
+    r.atMs[1] = 10; r.envV[1] = 0;  r.velZ[1] = Z_MAX;
+    r.atMs[2] = 20; r.envV[2] = 10; r.velZ[2] = Z_MAX;
+    n = run( &r, 0.1 );
+    CHECK_RANGE( "10 ms rise: followed as is (level at 5 ms)", envAt( 15 ), 0.48, 0.51 );
 
     // ramp 0 -> 10 V over 100 ms and back down: level follows Y
     memset( &r, 0, sizeof r ); memcpy( r.p, kDefaults, sizeof r.p ); r.p[kSbLevel] = 99;

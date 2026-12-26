@@ -49,6 +49,11 @@ There is no internal envelope: the sub's level is the Y voltage (lightly
 smoothed, about 0.1 ms, to remove input noise), times velocity, times Level.
 Shape the note's attack and release with your envelope generator.
 
+To avoid clicks, the level never rises faster than 0 to full in 2 ms or falls
+faster than full to 0 in 5 ms. Faster changes on Y (a gate, a snappy
+envelope) are ramped at that rate; slower envelopes pass through unchanged.
+B shows the ramped envelope.
+
 While Y is near 0 V the waveform waits at phase 0 (a zero crossing for sine,
 triangle and saw), so each note starts identically and without a click when
 the envelope rises. It waits once Y falls below 20 mV and starts again when Y

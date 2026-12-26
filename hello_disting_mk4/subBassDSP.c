@@ -10,6 +10,10 @@ typedef long long i64;
 #define ENV_OUT_PEAK    ( 5 * VOLT )            // B at full envelope
 #define ENV_IN_FULL     ( 10 * VOLT )           // Y at 10 V = full envelope
 #define ENV_SMOOTH_SHIFT ( 3 )                  // ~0.1 ms: removes ADC noise, keeps snappy attacks
+#define ENV_MIN_RISE_MS ( 2 )                   // fastest full-scale rise the sub follows...
+#define ENV_MIN_FALL_MS ( 5 )                   // ...and fall: faster changes on Y are ramped, so they don't click
+#define ENV_MAX_UP      ( ENV_FULL / ( ENV_MIN_RISE_MS * SUBBASS_SAMPLE_RATE / 1000 ) )   // per sample
+#define ENV_MAX_DOWN    ( ENV_FULL / ( ENV_MIN_FALL_MS * SUBBASS_SAMPLE_RATE / 1000 ) )
 #define Z_SILENT        ( 8 )                   // Z at or below this many counts = silent...
 #define Z_FULL          ( 1015 )                // ...at or above this = full velocity
 #define PITCH_SMOOTH_SHIFT ( 6 )                // ~0.85 ms smoothing on X
@@ -44,6 +48,7 @@ void sbInit( SubBassState* s, int pitchIn, int zCounts )
     s->phase = 0;
     s->pitchSmooth = pitchIn;
     s->zSmooth = zCounts << 16;
+    s->envIn = 0;
     s->env = 0;
     s->running = 0;
     s->velTarget = velocityFromZ( s->zSmooth );
@@ -161,13 +166,17 @@ void sbProcess( SubBassState* s, int pitchIn, int envIn, int zCounts, int* outA,
     s->pitchSmooth += ( pitchIn - s->pitchSmooth ) >> PITCH_SMOOTH_SHIFT;
     s->zSmooth += ( ( zCounts << 16 ) - s->zSmooth ) >> Z_SMOOTH_SHIFT;
 
-    // envelope from Y: 0..10 V -> 0..full, lightly smoothed
+    // envelope from Y: 0..10 V -> 0..full, lightly smoothed, then slew limited
     {
         int e = envIn;
         if ( e < 0 ) e = 0;
         if ( e > ENV_IN_FULL ) e = ENV_IN_FULL;
         int target = (int)( ( (i64)e * ENV_FULL ) / ENV_IN_FULL );
-        s->env += ( target - s->env ) >> ENV_SMOOTH_SHIFT;
+        s->envIn += ( target - s->envIn ) >> ENV_SMOOTH_SHIFT;
+        int d = s->envIn - s->env;
+        if ( d > ENV_MAX_UP ) d = ENV_MAX_UP;
+        else if ( d < -ENV_MAX_DOWN ) d = -ENV_MAX_DOWN;
+        s->env += d;
     }
 
     // near silence, hold the waveform at phase 0 (a zero crossing for sine,

@@ -8,6 +8,9 @@
 //   A : sub, Level 99 = 5 V peak at full envelope and velocity
 //   B : the envelope in use, 0..5 V (Y rescaled; not scaled by velocity or Level)
 //
+// The level follows Y no faster than a 2 ms full-scale rise and a 5 ms
+// full-scale fall (a slew limit), so very fast envelopes don't click.
+//
 // While the envelope is near zero (below 20 mV) the waveform is held at phase
 // 0, so when the envelope rises (past 50 mV) it starts from a zero crossing.
 //
@@ -34,7 +37,8 @@ typedef struct {
     unsigned int phase;
     int pitchSmooth;                // X, volts .19
     int zSmooth;                    // ADC counts, 16 fractional bits
-    int env;                        // Q30, 1 << 30 = full (smoothed Y)
+    int envIn;                      // Q30, smoothed Y
+    int env;                        // Q30, 1 << 30 = full: envIn after the slew limit
     int running;                    // 0 while the envelope is near zero: phase held at 0
     int velTarget, vel;             // Q15; vel slews to velTarget to avoid clicks
 
