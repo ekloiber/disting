@@ -31,6 +31,18 @@ When you open the project, MPLAB X may say the XC32 version it was saved with
 Compiler Toolchain. Warnings are no longer treated as errors, since newer
 compilers warn about more of this older code.
 
+System clock
+------------
+
+Installed through the b2 bootloader, the firmware runs with the bootloader's
+configuration bits, not the ones in `pragma_configs.h`, and the bootloader's
+clock left everything about 13% slow (0 V at Octave -1 measured 113.5 Hz,
+not 130.8 Hz). So `setSystemClock()` in `main.c` switches to 48 MHz at
+startup: the 8 MHz crystal through the PLL if the configuration enables the
+crystal, otherwise the internal 8 MHz RC oscillator (accurate to about 1%).
+After the version, the display scrolls what it did and the bootloader's two
+configuration words, for example `crystal 48MHz C1 FF6ACDDB C2 FFF9FFF9`.
+
 Sub voice (algorithm A1)
 ------------------------
 
