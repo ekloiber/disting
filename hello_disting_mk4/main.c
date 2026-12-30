@@ -145,23 +145,13 @@ int Recall_ProcessMIDI( BYTE b )
 /*
  * The b2 bootloader owns the configuration bits, so the clock settings in
  * pragma_configs.h never reach the chip when this firmware is installed from
- * the SD card: it runs at whatever the bootloader set up (measured ~41.7 MHz,
- * which made everything about 13% slow). So switch to SYS_FREQ (48 MHz)
- * ourselves: the 8 MHz crystal through the PLL if the configuration allows it,
- * else the internal 8 MHz RC oscillator through the PLL.
- *
- * clockReport says what happened; it scrolls after the version at startup.
+ * the SD card. The b2 bootloader's own settings already give 48 MHz from the
+ * crystal (DEVCFG1 FF6ACDDB, DEVCFG2 FFF9FFF9), so normally this just
+ * re-selects the same clock; it is kept as a guard in case a bootloader sets
+ * it up differently. It switches to SYS_FREQ (48 MHz) from the 8 MHz crystal
+ * through the PLL if the configuration enables the crystal, else from the
+ * internal 8 MHz RC oscillator through the PLL.
  */
-char clockReport[48];
-
-static void hex8( char* p, unsigned int v )
-{
-    int i;
-    for ( i=0; i<8; ++i )
-        p[i] = "0123456789ABCDEF"[ ( v >> ( 28 - 4*i ) ) & 15 ];
-    p[8] = 0;
-}
-
 static int oscSwitch( int nosc )
 {
     int n;
@@ -181,8 +171,7 @@ static void setSystemClock( void )
     unsigned int devcfg2 = *(volatile unsigned int*)0xBFC00BF4;
     int idiv = kIDiv[ devcfg2 & 7 ];        // fixed by the configuration bits
     int haveCrystal = ( ( devcfg1 >> 8 ) & 3 ) != 3;   // POSCMOD 3 = primary oscillator off
-    int m, o, mul = -1, odiv = -1, ok = 0, nosc = 0;
-    const char* what;
+    int m, o, mul = -1, odiv = -1, ok, nosc;
 
     // both sources are 8 MHz: 8 MHz / idiv * mul / odiv = 48 MHz  <=>  mul = 6 * idiv * odiv
     for ( m=0; m<8 && mul < 0; ++m )
@@ -209,19 +198,6 @@ static void setSystemClock( void )
         SYSKEY = 0x33333333;
         if ( status & 1 )
             __builtin_enable_interrupts();
-        what = !ok ? "clock switch failed" : nosc == 3 ? "crystal 48MHz" : "RC 48MHz - pitch may be off";
-    }
-    else
-        what = "clock unchanged";
-
-    // "<what> C1 xxxxxxxx C2 xxxxxxxx": the bootloader's configuration words
-    {
-        char* p = clockReport;
-        const char* q = what;
-        while ( *q ) *p++ = *q++;
-        *p++ = ' '; *p++ = 'C'; *p++ = '1'; *p++ = ' '; hex8( p, devcfg1 ); p += 8;
-        *p++ = ' '; *p++ = 'C'; *p++ = '2'; *p++ = ' '; hex8( p, devcfg2 ); p += 8;
-        *p = 0;
     }
 }
 

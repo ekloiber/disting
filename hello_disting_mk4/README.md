@@ -45,9 +45,8 @@ periods that actually passed, so pitch stays right even if a pass runs late.
 RC9 (driven low while waiting for the next sample) shows the spare time on a
 scope.
 
-At startup the firmware also switches the clock to 48 MHz from the crystal if
-the bootloader hasn't (the b2 bootloader already does), and scrolls what it
-found after the version, e.g. `crystal 48MHz C1 FF6ACDDB C2 FFF9FFF9`.
+At startup the firmware also re-selects the 48 MHz crystal clock in case a
+bootloader has set the clock up differently (the b2 bootloader does not).
 
 Sub voice (algorithm A1)
 ------------------------
