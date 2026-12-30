@@ -31,17 +31,23 @@ When you open the project, MPLAB X may say the XC32 version it was saved with
 Compiler Toolchain. Warnings are no longer treated as errors, since newer
 compilers warn about more of this older code.
 
-System clock
-------------
+Timing
+------
 
-Installed through the b2 bootloader, the firmware runs with the bootloader's
-configuration bits, not the ones in `pragma_configs.h`, and the bootloader's
-clock left everything about 13% slow (0 V at Octave -1 measured 113.5 Hz,
-not 130.8 Hz). So `setSystemClock()` in `main.c` switches to 48 MHz at
-startup: the 8 MHz crystal through the PLL if the configuration enables the
-crystal, otherwise the internal 8 MHz RC oscillator (accurate to about 1%).
-After the version, the display scrolls what it did and the bootloader's two
-configuration words, for example `crystal 48MHz C1 FF6ACDDB C2 FFF9FFF9`.
+The sample loop processes one sample each time the codec's sample counter
+moves on. If a pass takes longer than one sample period (13.3 us), samples
+are missed, and the oscillator used to advance once per pass rather than once
+per sample: v0.3 ran 13% flat (0 V at Octave -1: 113.5 Hz instead of 130.8 Hz)
+because a 64-bit division per sample and another every 16 samples (both slow
+library calls on this chip) made it miss about 2 samples in 16. v0.5 replaces
+both with multiplies, and the oscillator now advances by the number of sample
+periods that actually passed, so pitch stays right even if a pass runs late.
+RC9 (driven low while waiting for the next sample) shows the spare time on a
+scope.
+
+At startup the firmware also switches the clock to 48 MHz from the crystal if
+the bootloader hasn't (the b2 bootloader already does), and scrolls what it
+found after the version, e.g. `crystal 48MHz C1 FF6ACDDB C2 FFF9FFF9`.
 
 Sub voice (algorithm A1)
 ------------------------

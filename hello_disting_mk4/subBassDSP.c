@@ -12,6 +12,8 @@ typedef long long i64;
 #define ENV_SMOOTH_SHIFT ( 3 )                  // ~0.1 ms: removes ADC noise, keeps snappy attacks
 #define ENV_MIN_RISE_MS ( 2 )                   // fastest full-scale rise the sub follows...
 #define ENV_MIN_FALL_MS ( 5 )                   // ...and fall: faster changes on Y are ramped, so they don't click
+// Y volts .19 -> Q30 as a multiply (a 64-bit divide per sample is a slow library call)
+#define ENV_SCALE_Q16   ( (int)( ( (i64)ENV_FULL << 16 ) / ENV_IN_FULL ) )
 #define ENV_MAX_UP      ( ENV_FULL / ( ENV_MIN_RISE_MS * SUBBASS_SAMPLE_RATE / 1000 ) )   // per sample
 #define ENV_MAX_DOWN    ( ENV_FULL / ( ENV_MIN_FALL_MS * SUBBASS_SAMPLE_RATE / 1000 ) )
 #define Z_SILENT        ( 8 )                   // Z at or below this many counts = silent...
@@ -26,13 +28,17 @@ typedef long long i64;
 #define ENV_RUN         ( ENV_FULL / 200 )      // ...and start it again above 50 mV
 
 // velocity (Q15) from the smoothed Z reading (counts, 16 fractional bits)
+#define VEL_RECIP_Q32   ( (int)( ( 32767LL << 32 ) / ( (i64)( Z_FULL - Z_SILENT ) << 16 ) ) )
+
 static int velocityFromZ( int zQ16 )
 {
     if ( zQ16 <= ( Z_SILENT << 16 ) )
         return 0;
     if ( zQ16 >= ( Z_FULL << 16 ) )
         return 32767;
-    return (int)( ( (i64)( zQ16 - ( Z_SILENT << 16 ) ) * 32767 ) / ( ( Z_FULL - Z_SILENT ) << 16 ) );
+    // * 32767 / ( ( Z_FULL - Z_SILENT ) << 16 ), as a multiply by the reciprocal (Q32)
+    int v = (int)( ( (i64)( zQ16 - ( Z_SILENT << 16 ) ) * VEL_RECIP_Q32 ) >> 32 );
+    return v > 32767 ? 32767 : v;
 }
 
 static int paramClamp( const signed char* p, int i, int lo, int hi )
@@ -160,7 +166,7 @@ static int saturate( int u )
     return ( ( 3 * u ) >> 1 ) - (int)( ( (i64)u * u * u ) >> 31 );
 }
 
-void sbProcess( SubBassState* s, int pitchIn, int envIn, int zCounts, int* outA, int* outB )
+void sbProcess( SubBassState* s, int pitchIn, int envIn, int zCounts, int ticks, int* outA, int* outB )
 {
     // input smoothing: X pitch lightly, Z (velocity) more
     s->pitchSmooth += ( pitchIn - s->pitchSmooth ) >> PITCH_SMOOTH_SHIFT;
@@ -171,7 +177,7 @@ void sbProcess( SubBassState* s, int pitchIn, int envIn, int zCounts, int* outA,
         int e = envIn;
         if ( e < 0 ) e = 0;
         if ( e > ENV_IN_FULL ) e = ENV_IN_FULL;
-        int target = (int)( ( (i64)e * ENV_FULL ) / ENV_IN_FULL );
+        int target = (int)( ( (i64)e * ENV_SCALE_Q16 ) >> 16 );
         s->envIn += ( target - s->envIn ) >> ENV_SMOOTH_SHIFT;
         int d = s->envIn - s->env;
         if ( d > ENV_MAX_UP ) d = ENV_MAX_UP;
@@ -227,5 +233,5 @@ void sbProcess( SubBassState* s, int pitchIn, int envIn, int zCounts, int* outA,
     *outA = (int)( ( (i64)( ( w * amp ) >> 15 ) * s->levelVolts ) >> 15 );
     *outB = (int)( ( (i64)s->env * ENV_OUT_PEAK ) >> 30 );
     if ( s->running )
-        s->phase += s->phaseInc;
+        s->phase += s->phaseInc * (unsigned int)ticks;
 }

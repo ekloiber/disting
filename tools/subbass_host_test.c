@@ -55,8 +55,13 @@ static int traceA[MAX_SAMPLES], traceB[MAX_SAMPLES], traceEnv[MAX_SAMPLES];
 static double traceY[MAX_SAMPLES];
 static unsigned int tracePhase[MAX_SAMPLES];        // phase used for sample i
 
+// when > 0, simulate the firmware falling behind: after every lateEvery calls,
+// two samples are missed (the output holds) and the next call gets ticks = 3
+static int lateEvery = 0;
+
 static int run( const Run* r, double seconds )
 {
+    int calls = 0, skip = 0, held[2] = { 0, 0 }, ticks = 1;
     SubBassState s;
     int pitch = (int)lrint( r->pitchV * VOLT );
     sbInit( &s, pitch, r->velZ[0] );
@@ -75,7 +80,15 @@ static int run( const Run* r, double seconds )
             }
         int a, b;
         tracePhase[i] = s.phase;
-        sbProcess( &s, pitch, (int)lrint( y * VOLT ), z, &a, &b );
+        if ( skip > 0 )
+        {
+            skip--; a = held[0]; b = held[1];
+            traceA[i] = a; traceB[i] = b; traceEnv[i] = s.env; traceY[i] = y;
+            continue;
+        }
+        sbProcess( &s, pitch, (int)lrint( y * VOLT ), z, ticks, &a, &b );
+        held[0] = a; held[1] = b; ticks = 1;
+        if ( lateEvery && ++calls % lateEvery == 0 ) { skip = 2; ticks = 3; }
         if ( --countdown == 0 ) { countdown = CONTROL_INTERVAL; sbControl( &s, r->p ); }
         traceA[i] = a; traceB[i] = b; traceEnv[i] = s.env; traceY[i] = y;
     }
@@ -148,6 +161,13 @@ int main( void )
     r = envRun( 10, Z_MAX ); r.p[kSbFine] = 50;
     n = run( &r, 1.0 );
     CHECK_RANGE( "Fine +50 cents", freqA( 200, 1000 ), noteHz( -23.5 ) - 0.2, noteHz( -23.5 ) + 0.2 );
+
+    // the firmware missing 2 samples in every 16: ticks keeps the pitch right
+    r = envRun( 10, Z_MAX ); r.p[kSbOctave] = -1;
+    lateEvery = 14;
+    n = run( &r, 1.0 );
+    lateEvery = 0;
+    CHECK_RANGE( "Missing 2 of every 16 samples: 0 V, Octave -1 still C3 (130.81 Hz)", freqA( 200, 1000 ), 130.6, 131.0 );
 
     printf( "-- envelope on Y (0..10 V, Level 99) --\n" );
     r = envRun( 0, Z_MAX );

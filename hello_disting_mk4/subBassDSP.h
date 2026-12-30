@@ -58,6 +58,9 @@ void sbInit( SubBassState* s, int pitchIn, int zCounts );
 void sbControl( SubBassState* s, const signed char* params );
 
 // Call once per sample. pitchIn, envIn: X and Y in volts .19; zCounts: Z ADC.
-void sbProcess( SubBassState* s, int pitchIn, int envIn, int zCounts, int* outA, int* outB );
+// ticks: sample periods since the last call, normally 1; if processing ever
+// runs late and a sample is missed, the oscillator still advances the right
+// amount, so pitch stays correct.
+void sbProcess( SubBassState* s, int pitchIn, int envIn, int zCounts, int ticks, int* outA, int* outB );
 
 #endif // SUBBASS_DSP_H

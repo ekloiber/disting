@@ -63,7 +63,8 @@ void subBass()
         int vY = ( ( inR - A[1] ) * Br[1] ) >> 24;
 
         int oA, oB;
-        sbProcess( &st, vX, vY, pot, &oA, &oB );
+        int ticks = (int)( thisTime - lastTime );     // 1 unless the last pass ran late
+        sbProcess( &st, vX, vY, pot, ticks, &oA, &oB );
 
         int cA = ( ( oA - D[0] ) * Er[0] ) >> 24;
         int cB = ( ( oB - D[1] ) * Er[1] ) >> 24;
